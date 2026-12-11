@@ -22,14 +22,14 @@ from time import perf_counter
 import numpy as np
 import pandas as pd
 
-from compute_similarity import load_data, jaccard_matrix
+from compute_similarity import load_data, similarity_matrix, MEASURES
 from make_feature_sets import frequent_genes
 from permutation_test import calculate_statistics, holm_adjust, RANDOM_SEED
 
 N_PERMUTATIONS = 499
 
 
-def statistics_for_labels(X, labels, n_groups):
+def statistics_for_labels(X, labels, n_groups, measure="jaccard"):
     """Select genes with these labels, calculate similarities, and summarize pairs."""
     cohorts = pd.Series(labels, index=X.index)
     selected = frequent_genes(X, cohorts)
@@ -37,7 +37,7 @@ def statistics_for_labels(X, labels, n_groups):
     if selected.shape[1] == 0:
         raise ValueError("No genes passed frequent-gene selection.")
 
-    sim = jaccard_matrix(selected).astype(np.float64)
+    sim = similarity_matrix(selected, measure).astype(np.float64)
     valid = np.isfinite(sim)
     sim = np.where(valid, sim, 0.0)
     row_sums = sim.sum(axis=1)
@@ -51,6 +51,7 @@ def main():
     parser.add_argument("input", type=Path, help="Mutation CSV before frequent-gene filtering.")
     parser.add_argument("--output", type=Path, help="Optional results CSV destination.")
     parser.add_argument("--permutations", type=int, default=N_PERMUTATIONS, help="Number of shuffles.")
+    parser.add_argument("--measure", default="jaccard", choices=MEASURES, help="Similarity measure.")
     args = parser.parse_args()
 
     if args.permutations < 1:
@@ -58,6 +59,8 @@ def main():
 
     input_name = args.input.stem.removesuffix("_matrix")
     version = "frequent_genes" if input_name == "combined" else f"frequent_genes_{input_name}"
+    if args.measure != "jaccard":
+        version += f"_{args.measure}"
     output_path = args.output if args.output is not None else Path("output/results")/version/"permutation_results.csv"
 
     start = perf_counter()
@@ -79,7 +82,7 @@ def main():
     print(f"Input: {args.input}", flush=True)
     print(f"Loaded {len(X)} tumors and {X.shape[1]} genes before filtering.", flush=True)
 
-    within, between, n_within, n_between = statistics_for_labels(X, labels, len(names))
+    within, between, n_within, n_between = statistics_for_labels(X, labels, len(names), args.measure)
     observed_gaps = within - between
 
     rng = np.random.default_rng(RANDOM_SEED)
@@ -90,7 +93,7 @@ def main():
     for iteration in range(1, args.permutations + 1):
         # Repeat gene selection using the shuffled labels.
         shuffled = rng.permutation(labels)
-        shuffled_within, shuffled_between, _, _ = statistics_for_labels(X, shuffled, len(names))
+        shuffled_within, shuffled_between, _, _ = statistics_for_labels(X, shuffled, len(names), args.measure)
         gaps = shuffled_within - shuffled_between
 
         # Count shuffled gaps at least as large as observed, including ties.

@@ -81,6 +81,13 @@ step "5. Clustering: no hypermutated (length weighted)"
 python cluster_tumors.py output/features/no_hypermutated_matrix.csv --weighted
 step "5. Clustering: frequent genes, no hypermutated"
 python cluster_tumors.py output/features/frequent_genes_no_hypermutated_matrix.csv
+for args in "" \
+            "output/features/no_hypermutated_matrix.csv --weighted" \
+            "output/features/frequent_genes_no_hypermutated_matrix.csv"; do
+    step "Cosine: ${args:-all genes}"
+    python compute_similarity.py $args --measure cosine
+    python cluster_tumors.py $args --measure cosine
+done
 
 
 # --- 5. Permutation tests on all six versions ---
@@ -105,6 +112,10 @@ python permutation_test_frequent.py output/combined_matrix.csv --permutations 49
 step "6. Permutation test: frequent genes, no hypermutated"
 python permutation_test_frequent.py output/features/no_hypermutated_matrix.csv --permutations 499
 
+python permutation_test.py output/results/all_genes_cosine/pairwise_similarity.npz
+python permutation_test.py output/results/no_hypermutated_length_weighted_cosine/pairwise_similarity.npz
+python permutation_test_frequent.py output/features/no_hypermutated_matrix.csv --permutations 499 --measure cosine
+
 # --- 6. Evaluate clustering on the three agreed versions ---
 step "7. Evaluation: all genes"
 python evaluate_clusters.py output/clustering/all_genes
@@ -114,6 +125,10 @@ python evaluate_clusters.py output/clustering/no_hypermutated_length_weighted
 
 step "7. Evaluation: frequent genes, no hypermutated"
 python evaluate_clusters.py output/clustering/frequent_genes_no_hypermutated
+
+for version in all_genes_cosine no_hypermutated_length_weighted_cosine frequent_genes_no_hypermutated_cosine; do
+    python evaluate_clusters.py output/clustering/$version
+done
 
 # Add visualization scripts here once they exist, e.g.
 # python visualize.py

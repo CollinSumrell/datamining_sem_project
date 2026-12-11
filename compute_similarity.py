@@ -10,6 +10,7 @@ TOP_N_GENES = 10
 DEFAULT_MATRIX = os.path.join(OUTPUT_DIR, "combined_matrix.csv")
 GENE_LENGTHS = os.path.join(OUTPUT_DIR, "features", "gene_lengths.csv")
 MIN_CDS_LENGTH = 300
+MEASURES = ["jaccard", "cosine"]
 
 def load_data(matrix_path=DEFAULT_MATRIX):
     # for loading the data from csv into a df
@@ -82,6 +83,63 @@ def length_weights(genes):
     lengths = lengths.clip(lower=MIN_CDS_LENGTH)
     return 1 / lengths.to_numpy()
 
+def idf_weights(X):
+    n_tumors = X.shape[0]
+    tumors_with_gene = X.to_numpy().sum(axis=0)
+    w = np.zeros(X.shape[1])
+    mutated = tumors_with_gene > 0
+    w[mutated] = np.log(n_tumors / tumors_with_gene[mutated])
+    return w
+
+def cosine_vectors(X, weights=None):
+    w = idf_weights(X)
+    if weights is not None:
+        w = w * np.asarray(weights)
+    V = X.to_numpy(dtype=np.float32) * w.astype(np.float32)
+    norms = np.linalg.norm(V, axis=1)
+    V[norms > 0] /= norms[norms > 0, None]
+    return V
+
+def cosine_matrix(X, weights=None):
+    V = cosine_vectors(X, weights)
+    sim = V @ V.T
+    empty = ~V.any(axis=1)
+    sim[empty[:, None] & empty[None, :]] = np.nan
+    np.fill_diagonal(sim, np.nan)
+    return sim
+
+def similarity_matrix(X, measure="jaccard", weights=None):
+    if measure == "jaccard":
+        return jaccard_matrix(X, weights)
+    elif measure == "cosine":
+        return cosine_matrix(X, weights)
+    else:
+        raise ValueError(f"Unknown similarity measure: {measure}")
+
+def parse_run_args(argv):
+    args = list(argv)
+    weighted = "--weighted" in args
+    if weighted:
+        args.remove("--weighted")
+    measure = "jaccard"
+    if "--measure" in args:
+        i = args.index("--measure")
+        if i + 1 >= len(args) or args[i + 1] not in MEASURES:
+            raise SystemExit(f"--measure must be followed by one of {MEASURES}")
+        measure = args[i + 1]
+        del args[i:i + 2]
+    if args:
+        matrix_path = args[0]
+        name = os.path.basename(matrix_path).replace("_matrix.csv", "")
+    else:
+        matrix_path = DEFAULT_MATRIX
+        name = "all_genes"
+    if weighted:
+        name += "_length_weighted"
+    if measure != "jaccard":
+        name += f"_{measure}"
+    return matrix_path, name, weighted, measure
+
 def similarity_by_cohort(sim, labels, order):
     # mean similarity for every pair of cohorts
     table = pd.DataFrame(index=order, columns=order, dtype=float)
@@ -152,10 +210,10 @@ def plot_burden(burden, cohorts, order, fig_dir=FIG_DIR):
 
  
 
-def plot_heatmap(table, fig_dir=FIG_DIR):
+def plot_heatmap(table, fig_dir=FIG_DIR, measure="jaccard"):
     plt.figure(figsize=(5,4))
     plt.imshow(table.to_numpy(), cmap="Blues")
-    plt.colorbar(label="Mean Jaccard similarity")
+    plt.colorbar(label=f"Mean {measure.capitalize()} similarity")
     plt.xticks(range(len(table)), table.columns)
     plt.yticks(range(len(table)), table.index)
     halfway = table.to_numpy().max() / 2
@@ -169,7 +227,7 @@ def plot_heatmap(table, fig_dir=FIG_DIR):
     plt.savefig(os.path.join(fig_dir, "similarity_heatmap.png"), dpi=300)
     plt.close()
 
-def plot_within_between(sim, labels, order, fig_dir=FIG_DIR):
+def plot_within_between(sim, labels, order, fig_dir=FIG_DIR, measure="jaccard"):
     summary = within_vs_between(sim, labels, order)
     rows = summary[summary.cohort != "ALL"]
     x = np.arange(len(rows))
@@ -177,31 +235,22 @@ def plot_within_between(sim, labels, order, fig_dir=FIG_DIR):
     plt.bar(x - 0.2, rows["mean_within"], 0.4, label="Within cohort")
     plt.bar(x + 0.2, rows["mean_between"], 0.4, label="Between cohorts")
     plt.xticks(x, rows["cohort"])
-    plt.ylabel("Mean Jaccard similarity")
-    plt.title("Within- vs between-cohort tumor similarity")
+    plt.ylabel(f"Mean {measure.capitalize()} similarity")
+    plt.title(f"Within- vs between-cohort tumor similarity ({measure})")
     plt.legend()
     plt.tight_layout()
     plt.savefig(os.path.join(fig_dir, "within_vs_between.png"), dpi=300)
     plt.close()
 
 def main():
-    weighted = "--weighted" in sys.argv
-    args = [a for a in sys.argv[1:] if a != "--weighted"]
-    if args:
-        matrix_path = args[0]
-        name = os.path.basename(matrix_path).replace("_matrix.csv", "")
-    else:
-        matrix_path = DEFAULT_MATRIX
-        name = "all_genes"
-    if weighted:
-        name += "_length_weighted"
-
-    if args or weighted:
+    matrix_path, name, weighted, measure = parse_run_args(sys.argv[1:])
+    if name != "all_genes":
         results_dir = os.path.join(OUTPUT_DIR, "results", name)
         fig_dir = os.path.join(results_dir, "figures")
     else:
         results_dir = OUTPUT_DIR
         fig_dir = FIG_DIR
+    os.makedirs(results_dir, exist_ok=True)
     os.makedirs(fig_dir, exist_ok=True)
 
     X, cohorts = load_data(matrix_path)
@@ -216,7 +265,8 @@ def main():
     top_genes(X, cohorts, order).to_csv(os.path.join(results_dir, "top_genes.csv"), index=False)
 
     weights = length_weights(X.columns) if weighted else None
-    sim = jaccard_matrix(X, weights)
+    print(f"Measure: {measure}")
+    sim = similarity_matrix(X, measure, weights)
 
     # Save similarities and matching sample labels for the permutation test.
     np.savez_compressed(
@@ -234,8 +284,8 @@ def main():
     print("\nWithin vs between:\n", summary.to_string(index=False))
 
     plot_burden(burden, cohorts, order, fig_dir)
-    plot_heatmap(table, fig_dir)
-    plot_within_between(sim, labels, order, fig_dir)
+    plot_heatmap(table, fig_dir, measure)
+    plot_within_between(sim, labels, order, fig_dir, measure)
     print(f"\nfigs saved to {fig_dir}/")
 
 if __name__ == "__main__":
