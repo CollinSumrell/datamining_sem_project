@@ -3,7 +3,7 @@ import sys
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-from compute_similarity import jaccard_matrix, length_weights, OUTPUT_DIR, DEFAULT_MATRIX
+from compute_similarity import (similarity_matrix, cosine_vectors, length_weights, parse_run_args, OUTPUT_DIR, DEFAULT_MATRIX)
 
 OUT_DIR = os.path.join(OUTPUT_DIR, "clustering")
 FIG_DIR = os.path.join(OUT_DIR, "figures")
@@ -38,7 +38,7 @@ def load_matrix(matrix_path=DEFAULT_MATRIX):
         print("some samples are duplicated???")
     return X
 
-def jaccard_distance(X, weighted=False):
+def tumor_distance(X, measure="jaccard", weighted=False):
     # pairwise jaccard distance for a 0/1 sample-by-gene matrix.
     # same shared/union formula as jaccard_matrix in compute_similarity.py,
     # then distance = 1 - similarity. diagonal is 0.
@@ -47,7 +47,7 @@ def jaccard_distance(X, weighted=False):
     # compute_similarity.py leaves those empty pairs as NaN, so this does not call it.
     # returns a square float64 array in the same row order as X
     weights = length_weights(X.columns) if weighted else None
-    similarity = jaccard_matrix(X, weights).astype(np.float64)
+    similarity = similarity_matrix(X, measure, weights).astype(np.float64)
     counts = np.asarray(X).sum(axis=1)
     both_empty = (counts[:, None] == 0) & (counts[None, :] == 0)
     similarity[both_empty] = 1.0
@@ -373,7 +373,7 @@ def clustering_tables(sample_ids, method, params, labels, jaccard_dist, native_d
     })
     return assignments, scores, sizes
 
-def plot_silhouette(summary):
+def plot_silhouette(summary, measure="jaccard"):
     # jaccard silhouette against k. dbscan has no k, so it stays in the csv only
     plt.figure(figsize=(6, 4))
     k_rows = summary[summary["params"].str.startswith("k=")].copy()
@@ -391,21 +391,16 @@ def plot_silhouette(summary):
             continue
         plt.plot(rows["k"], rows["silhouette_jaccard"], marker="o", label=labels[method])
     plt.xlabel("k")
-    plt.ylabel("Jaccard silhouette")
+    plt.ylabel(f"{measure.capitalize()} silhouette")
     plt.title("Silhouette vs k")
     plt.legend()
     plt.tight_layout()
-    plt.savefig(os.path.join(FIG_DIR, "silhouette_vs_k.png"), dpi=300)
+    plt.savefig(os.path.join(FIG_DIR, f"silhouette_vs_k_{measure}.png"), dpi=300)
     plt.close()
 
 def main():
     global OUT_DIR, FIG_DIR
-    weighted = "--weighted" in sys.argv
-    args = [a for a in sys.argv[1:] if a != "--weighted"]
-    matrix_path = args[0] if args else DEFAULT_MATRIX
-    name = "all_genes" if not args else os.path.basename(matrix_path).replace("_matrix.csv", "")
-    if weighted:
-        name += "_length_weighted"
+    matrix_path, name, weighted, measure = parse_run_args(sys.argv[1:])
     OUT_DIR = os.path.join(OUTPUT_DIR, "clustering", name)
     FIG_DIR = os.path.join(OUT_DIR, "figures")
     os.makedirs(FIG_DIR, exist_ok=True)
@@ -414,12 +409,12 @@ def main():
         return
 
     print(f"Loaded {X.shape[0]} samples and {X.shape[1]} genes")
-    print("Computing Jaccard distance")
-    dist = jaccard_distance(X, weighted)
+    print(f"Computing {measure} distance")
+    dist = tumor_distance(X, measure, weighted)
     empty = int((np.asarray(X).sum(axis=1) == 0).sum())
     print(f"Tumors with no retained mutations: {empty}")
 
-    np.save(os.path.join(OUT_DIR, "jaccard_distance.npy"), dist)
+    np.save(os.path.join(OUT_DIR, f"{measure}_distance.npy"), dist)
     pd.DataFrame({"sample": X.index}).to_csv(os.path.join(OUT_DIR, "samples.csv"), index=False)
     distance_summary(dist).to_csv(os.path.join(OUT_DIR, "distance_summary.csv"), index=False)
 
@@ -445,11 +440,15 @@ def main():
         print(f"kmedoids k={k}")
         keep("kmedoids", f"k={k}", kmedoids(dist, k))
 
+    if measure == "cosine":
+        kmeans_input = cosine_vectors(X, length_weights(X.columns) if weighted else None)
+    else:
+        kmeans_input = X
     print("k-means")
-    euc = euclidean_distance(X)
+    euc = euclidean_distance(kmeans_input)
     for k in KS:
         print(f"kmeans k={k}")
-        keep("kmeans", f"k={k}", kmeans(X, k), native_dist=euc)
+        keep("kmeans", f"k={k}", kmeans(kmeans_input, k), native_dist=euc)
 
     print("dbscan")
     off = dist[np.triu_indices(len(dist), k=1)]
@@ -470,7 +469,7 @@ def main():
     assignments.to_csv(os.path.join(OUT_DIR, "assignments.csv"), index=False)
     scores.to_csv(os.path.join(OUT_DIR, "silhouette.csv"), index=False)
     sizes.to_csv(os.path.join(OUT_DIR, "cluster_sizes.csv"), index=False)
-    plot_silhouette(scores)
+    plot_silhouette(scores, measure)
 
     print("\nSilhouette:\n", scores.to_string(index=False))
     print(f"\nResults saved to {OUT_DIR}/")
