@@ -1,3 +1,5 @@
 pandas>=2.0
 numpy
 matplotlib>=3.9
+scikit-learn
+umap-learn
