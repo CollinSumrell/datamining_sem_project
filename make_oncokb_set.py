@@ -128,17 +128,13 @@ def main():
     empties = empty_tumor_report(X, filtered, cohorts)
     empties.to_csv(os.path.join(FEATURE_DIR, "oncokb_empty_tumors.csv"), index=False)
     print("\nTumors left with no mutations:\n", empties.to_string(index=False))
-
-    # all tumors kept, for the stats only. empty rows would distort similarity
-    # and clustering, so those use the nonzero version
+    
     save(filtered, "oncokb")
 
     nonzero = drop_empty(filtered)
     print(f"\ndropped {filtered.shape[0] - nonzero.shape[0]} tumors with no cancer-gene mutations")
     save(nonzero, "oncokb_nonzero")
 
-    # hypermutation is judged on the full burden; 2000 genes makes no sense
-    # against the filtered matrix
     no_hyper = drop_empty(remove_hypermutated(filtered, X.sum(axis=1)))
     print(f"hypermutated cutoff {HYPERMUTATED_CUTOFF} applied to unfiltered burden")
     save(no_hyper, "oncokb_no_hypermutated")
